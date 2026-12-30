@@ -1,10 +1,12 @@
 import { LUGARES, RUTAS, CUMBRES_CASA, CONSEJOS, ENTRENOS, EQUIPO, CLASES, bajadaDesde } from './datos.js';
+import { historiaDe } from './historias.js';
+import { detalle, resumen, abrir as abrirMapa, cerrar as cerrarMapa } from './mapa.js';
 
 /* ---------- Utilidades ---------- */
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = n => Math.round(n).toLocaleString('es-AR');
-const iso = (f = new Date()) => `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, '0')}-${String(f.getDate()).padStart(2, '0')}`;
+const iso = (f = S.hoy ? new Date(S.hoy + 'T12:00') : new Date()) => `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, '0')}-${String(f.getDate()).padStart(2, '0')}`;
 const esFecha = s => /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(new Date(s + 'T12:00')) && iso(new Date(s + 'T12:00')) === s;
 const fecha = (s, o = { day: 'numeric', month: 'long' }) => new Date(s + 'T12:00').toLocaleDateString('es-AR', o);
 const diasHasta = s => Math.round((new Date(s + 'T12:00') - new Date(iso() + 'T12:00')) / 864e5);
@@ -14,13 +16,15 @@ let reloj;
 function aviso(t) { const a = $('#aviso'); a.textContent = t; a.classList.add('ver'); clearTimeout(reloj); reloj = setTimeout(() => a.classList.remove('ver'), 3200); }
 
 /* ---------- Datos guardados en el teléfono ---------- */
-const CLAVE = 'cumbre-de-hoy';
-const VACIO = { v: 1, nombre: '', prog: null, fase: 'casa', plan: [], pos: 0, cerrado: false, duerme: '', cumbres: [], entrenos: [], controles: [], alturas: [], agua: {}, sueno: {}, equipo: {}, leidas: [], modo: 'dia', aprendi: '' };
+// La expedición de prueba se guarda aparte: nunca toca los datos de la persona.
+const CLAVE = 'cumbre-de-hoy', PRUEBA = CLAVE + '-prueba', ACTIVA = 'cumbre-en-prueba';
+const enPrueba = () => localStorage.getItem(ACTIVA) === '1', clave = () => enPrueba() ? PRUEBA : CLAVE;
+const VACIO = { v: 1, nombre: '', prog: null, fase: 'casa', plan: [], pos: 0, cerrado: false, duerme: '', cumbres: [], entrenos: [], controles: [], alturas: [], agua: {}, sueno: {}, equipo: {}, leidas: [], modo: 'dia', aprendi: '', hoy: '' };
 const copia = o => JSON.parse(JSON.stringify(o));
 let S = cargar();
-function cargar() { try { return { ...copia(VACIO), ...JSON.parse(localStorage.getItem(CLAVE) || '{}') }; } catch { return copia(VACIO); } }
+function cargar() { try { return { ...copia(VACIO), ...JSON.parse(localStorage.getItem(clave()) || '{}') }; } catch { return copia(VACIO); } }
 function guardar() {
-  try { localStorage.setItem(CLAVE, JSON.stringify(S)); return true; }
+  try { localStorage.setItem(clave(), JSON.stringify(S)); return true; }
   catch { aviso('No se pudo guardar. Revisá el espacio libre del teléfono.'); return false; }
 }
 const base = () => new Promise((ok, mal) => { const r = indexedDB.open('cumbre-fotos', 1); r.onupgradeneeded = () => r.result.createObjectStore('fotos'); r.onsuccess = () => ok(r.result); r.onerror = () => mal(r.error); });
@@ -87,13 +91,18 @@ function filaAgua() {
   return `<div class="fila"><div><h3>Agua</h3><p class="chico">${n ? `${plural(n, 'vaso', 'vasos')}, ${(n / 4).toLocaleString('es-AR')} litros` : 'Vasos de 250 ml. Tomá de a poco.'}</p></div><button class="paso" data-a="agua" data-n="-1" aria-label="Quitar un vaso" ${n ? '' : 'disabled'}>−</button><button class="paso mas" data-a="agua" data-n="1" aria-label="Sumar un vaso">+</button></div>`;
 }
 const fila = (h, t, p, ir) => `<a class="fila" href="#/${h}"><div><h3>${t}</h3><p class="chico">${p}</p></div><span class="ir">${ir}</span></a>`;
-const tope = t => `<div class="tope"><span>${t}</span><a href="#/ajustes">Ajustes</a></div>`;
+const tope = t => `<div class="tope"><span>${t}</span>${S.hoy ? `<span>${fecha(S.hoy)}</span>` : '<a href="#/ajustes">Ajustes</a>'}</div>`;
+const cinta = () => S.hoy ? '<div class="prueba"><span>Expedición de prueba</span><button data-a="salir-prueba">Salir</button></div>' : '';
+const filaMapa = i => fila('mapa/' + i, 'Ver este día en 3D', resumen(detalle(S.plan, i, S.prog.ruta)), 'Abrir');
 
 /* ---------- Vistas ---------- */
 const V = {
   inicio: () => `<div class="inicio"><div><h1 style="font-size:1rem;letter-spacing:0">La cumbre de hoy</h1><p class="grande">La cumbre es un rato. La montaña son todos los días.</p><p>Si vas solo por la cumbre, te perdés casi todo. Empecemos por disfrutar el paso de hoy.</p></div>
     <svg viewBox="0 0 400 120" aria-hidden="true">${[0, 1, 2, 3, 4, 5].map(i => monte('ini' + i, i * 64 - 30, 128, 120, 104, ['#c98a63', '#b56c48', '#d6a17c', '#a85d3c', '#c98a63', '#b56c48'][i])).join('')}</svg>
-    <div class="botones"><a class="boton claro" href="#/sumarme">Tengo una invitación</a><a class="boton linea" href="#/solo">Voy por mi cuenta</a></div></div>`,
+    <div class="botones"><a class="boton claro" href="#/sumarme">Tengo una invitación</a><a class="boton linea" href="#/solo">Voy por mi cuenta</a><a class="boton texto" style="color:inherit" href="#/probar">Probar una expedición</a></div></div>`,
+
+  probar: () => `${cabeza('Viví una expedición de prueba', 'Pasá los días uno por uno, como si estuvieras allá. Leés qué pasa, recorrés el camino en 3D, guardás tu cumbre y decidís cómo seguir.', S.prog ? 'ajustes' : 'inicio')}<form data-f="probar">${rutasRadio()}<div class="nota"><p>Es una historia de ejemplo: cada expedición es distinta. No cambia nada de lo que ya guardaste.</p></div><button class="boton">Empezar el día 1</button></form>`,
+  mapa: () => '',
 
   solo: () => `${cabeza('Armemos tu camino', '', S.prog ? 'ajustes' : 'inicio')}<form data-f="solo">${campo('nombre', '¿Cómo te llamás?', `maxlength="40" autocomplete="given-name" required value="${esc(S.nombre)}"`)}${rutasRadio()}${campo('fecha', '¿Qué día empezás a caminar?', `type="date" required value="${S.prog?.fecha || ''}"`, 'Si todavía no lo sabés, poné una fecha aproximada. La podés cambiar.')}<div class="nota"><p>Vas a empezar con un programa modelo. Los días y las alturas son aproximados: revisalos con quien te acompañe.</p></div><button class="boton">Empezar</button></form>`,
 
@@ -108,7 +117,7 @@ const V = {
   hoy: () => S.fase === 'montana' ? hoyMontana() : S.fase === 'volvi' ? volvi() : hoyCasa(),
 
   cumbre: () => {
-    const m = S.fase === 'montana', c = m ? null : deCasaHoy();
+    const m = S.fase === 'montana', c = m ? (S.hoy ? { texto: historiaDe(dia().t).c } : null) : deCasaHoy();
     return `${cabeza(m ? esc(dia().t) : 'Tu cumbre de hoy', 'Guardá algo que hayas disfrutado, aunque sea chiquito.', 'hoy')}<form data-f="cumbre"><div class="campo"><label for="texto">¿Qué te llevás de hoy?</label><textarea id="texto" name="texto" maxlength="500" required placeholder="Una charla, un color, un descanso">${esc(c?.texto)}</textarea></div>${m ? `<div class="campo"><label for="lugar">¿Hasta dónde llegaste?</label><select id="lugar" name="lugar" required>${dia().l === 'cima' ? '<option value="">Elegí</option>' : ''}${[...new Set([...RUTAS[S.prog.ruta].dias, ...S.plan].map(p => p.l))].map(l => `<option value="${l}" ${l === dia().l && l !== 'cima' ? 'selected' : ''}>${LUGARES[l].n}</option>`).join('')}</select><p class="chico">Vale igual cualquiera sea el lugar.</p></div>` : ''}${m ? campo('fecha', 'Día', `type="date" required max="${iso()}" value="${iso()}"`) : ''}<div><div class="foto"><input type="file" name="foto" accept="image/*" aria-label="${c?.foto ? 'Cambiar foto' : 'Sumar una foto'}"><span class="boton linea">${c?.foto ? 'Cambiar foto' : 'Sumar una foto'}</span></div><img class="recuerdo" id="previa" alt="Foto de tu día" ${c?.foto ? `data-foto="${c.id}"` : 'hidden'}></div><button class="boton">Guardar mi cumbre</button></form>`;
   },
 
@@ -150,7 +159,7 @@ const V = {
   ajustes: () => `${cabeza('Ajustes', '', 'hoy')}<section style="padding-top:8px"><div class="fila"><div><h3>${RUTAS[S.prog.ruta].n}</h3><p class="chico">${S.prog.empresa ? `Con ${esc(S.prog.empresa)}${S.prog.guia ? `, guía ${esc(S.prog.guia)}` : ''}${S.prog.grupo ? `, ${esc(S.prog.grupo)}` : ''}. ` : 'Por tu cuenta. '}Empieza el ${fecha(S.prog.fecha)}.</p></div></div>
     <form data-f="fecha" style="padding:18px 0">${campo('fecha', 'Cambiar la fecha de inicio', `type="date" required value="${S.prog.fecha}"`)}<button class="boton linea">Guardar fecha</button></form>
     <fieldset><legend>Pantalla</legend>${radios('modo', [['dia', 'De día'], ['carpa', 'Modo carpa']], S.modo)}<p class="chico" style="margin-top:8px">El modo carpa baja la luz para no encandilarte de noche.</p></fieldset></section>
-    <section><h2>Tu programa</h2>${fila('sumarme', 'Tengo una invitación', 'Sumarte al programa de una empresa', 'Abrir')}${fila('solo', 'Elegir otra ruta', 'Conserva tus cumbres y entrenamientos', 'Elegir')}${S.fase !== 'casa' ? '<button class="boton texto" data-a="a-casa">Volver a la preparación</button>' : ''}</section>
+    <section><h2>Tu programa</h2>${fila('sumarme', 'Tengo una invitación', 'Sumarte al programa de una empresa', 'Abrir')}${fila('probar', 'Probar una expedición', 'Viví los días uno por uno, sin tocar tus datos', 'Probar')}${fila('solo', 'Elegir otra ruta', 'Conserva tus cumbres y entrenamientos', 'Elegir')}${S.fase !== 'casa' ? '<button class="boton texto" data-a="a-casa">Volver a la preparación</button>' : ''}</section>
     <section><h2>Para empresas y guías</h2>${fila('invitar', 'Invitar a mi grupo', 'Armá un enlace con el programa ya cargado', 'Armar')}</section>
     <section><h2>Tus datos</h2><p class="chico" style="margin:6px 0 16px">Todo queda en este teléfono. Si borrás los datos del navegador se pierde, así que guardá una copia cada tanto. La copia incluye tus controles médicos: compartila solo con quien quieras.</p><div class="botones"><button class="boton linea" data-a="exportar">Guardar una copia</button><div class="foto"><input type="file" id="importar" accept="application/json,.json" aria-label="Recuperar una copia"><span class="boton linea">Recuperar una copia</span></div><button class="boton texto" data-a="borrar-todo">Borrar todo</button></div></section>`,
 
@@ -162,7 +171,7 @@ function hoyCasa() {
   const cuenta = f > 1 ? `Faltan ${f} días, y hoy ya cuenta` : f === 1 ? 'Mañana empezás a caminar' : f === 0 ? 'Hoy empezás a caminar' : 'Cuando quieras, empezamos a caminar';
   return `<div class="panel">${tope(`Hola, ${esc(S.nombre)}`)}<p class="lugar">${cuenta}</p>${c ? `<h1>Tu cumbre de hoy ya es tuya</h1><p class="cumbre">${esc(c.texto)}</p><div class="botones"><button class="boton claro" data-a="compartir" data-id="${c.id}">Compartir mi día</button><a class="boton texto" href="#/cumbre">Cambiar algo</a></div>` : `<h1>La cumbre de hoy</h1><p class="cumbre">${sugerida()}</p><div class="botones"><a class="boton claro" href="#/cumbre">Guardar mi cumbre de hoy</a><button class="boton texto" data-a="otra">Prefiero otra idea</button></div>`}</div>
   ${f <= 0 ? '<section><button class="boton" data-a="empezar">Ya estoy en la montaña</button></section>' : ''}
-  <section>${sierra(S.cumbres, 3)}</section><section style="padding-top:12px">${fila('entrenos', 'Entrenamiento', S.entrenos.length ? `${num(metros())} m subidos hasta ahora` : 'Anotá lo que hacés para prepararte', S.entrenos.length ? 'Ver' : 'Empezar')}${filaAgua()}</section>
+  <section>${sierra(S.cumbres, 3)}</section><section style="padding-top:12px">${fila('mapa/0', 'Tu camino en 3D', 'Recorré cada día antes de ir', 'Abrir')}${fila('entrenos', 'Entrenamiento', S.entrenos.length ? `${num(metros())} m subidos hasta ahora` : 'Anotá lo que hacés para prepararte', S.entrenos.length ? 'Ver' : 'Empezar')}${filaAgua()}</section>
   ${f > 0 && f <= 7 ? '<section><button class="boton texto" data-a="empezar">Ya estoy en la montaña</button></section>' : ''}`;
 }
 function hoyMontana() {
@@ -170,40 +179,49 @@ function hoyMontana() {
   const arriba = S.cerrado
     ? `<p class="lugar">${LUGARES[u.lugar].n}</p><h1>Tu cumbre de hoy ya es tuya</h1><p class="cumbre">${esc(u.texto)}</p><button class="boton claro" data-a="compartir" data-id="${u.id}">Compartir mi día</button>`
     : `<p class="lugar">${manana ? 'Lo próximo' : `Día ${S.pos + 1}`}, ${LUGARES[x.l].n}, ${alt(x.l)}</p><h1>${esc(x.t)}</h1><p class="cumbre">${esc(x.c)}</p><a class="boton claro" href="#/cumbre">Guardar mi cumbre de hoy</a>`;
+  const h = S.hoy && historiaDe(x.t), anotado = S.controles.some(c => c.fecha === iso());
+  const relato = h && !S.cerrado ? `<section><h2>Lo que pasa hoy</h2><ol class="historia">${h.m.map(q => `<li><time>${q.hora}</time><p>${q.t}</p></li>`).join('')}</ol>${h.medico ? `<div class="nota"><h3>El médico te dice</h3><p>${h.medico}</p>${anotado ? '<p class="chico">Ya lo anotaste en tus controles.</p>' : '<button class="boton texto" data-a="anotar-medico">Anotarlo en mis controles</button>'}</div>` : ''}</section>` : '';
+  const espera = h?.espera && S.cerrado ? `<div class="nota" style="margin:0 0 16px"><p>${h.espera}</p></div>` : '';
   return `<div class="panel">${tope(esc(S.prog.grupo || S.nombre))}${arriba}</div>
-  ${S.cerrado ? `<section><h2>${sig ? '¿Cómo sigue tu camino?' : 'Llegaste a la salida'}</h2><p class="chico" style="margin:4px 0 14px">${sig ? 'Lo que decidan con tu guía está bien. Todos los días tienen su cumbre.' : 'Mirá todo lo que traés de vuelta.'}</p><div class="botones">${sig ? `<button class="boton linea" data-a="seguir">${esc(sig.t)}</button><button class="boton linea" data-a="esperar">Un día más acá</button>${bajadaDesde(S.duerme)[0].l === sig.l ? '' : '<button class="boton linea" data-a="bajar">Empezar a bajar</button>'}` : '<button class="boton" data-a="terminar">Ver mi cordillera completa</button>'}</div></section>` : `<section><p style="font-size:1.1rem">${CONSEJOS[S.pos % CONSEJOS.length]}</p></section>`}
-  <section style="padding-top:14px">${filaAgua()}${fila('controles', 'Controles médicos', S.controles.at(-1)?.proximo ? `Próximo: ${esc(S.controles.at(-1).proximo)}` : 'Guardá lo que te dijo el médico', 'Abrir')}<fieldset style="padding:16px 0"><legend>¿Cómo dormiste?</legend>${radios('sueno', [['bien', 'Bien'], ['masomenos', 'Más o menos'], ['poco', 'Poco']], S.sueno[iso()])}</fieldset></section>
+  ${S.cerrado ? `<section><h2>${sig ? '¿Cómo sigue tu camino?' : 'Llegaste a la salida'}</h2><p class="chico" style="margin:4px 0 14px">${sig ? 'Lo que decidan con tu guía está bien. Todos los días tienen su cumbre.' : 'Mirá todo lo que traés de vuelta.'}</p>${espera}<div class="botones">${sig ? `<button class="boton linea" data-a="seguir">${esc(sig.t)}</button><button class="boton linea" data-a="esperar">Un día más acá</button>${bajadaDesde(S.duerme)[0].l === sig.l ? '' : '<button class="boton linea" data-a="bajar">Empezar a bajar</button>'}` : '<button class="boton" data-a="terminar">Ver mi cordillera completa</button>'}</div></section>` : relato || `<section><p style="font-size:1.1rem">${CONSEJOS[S.pos % CONSEJOS.length]}</p></section>`}
+  <section style="padding-top:14px">${filaMapa(S.pos)}${filaAgua()}${fila('controles', 'Controles médicos', S.controles.at(-1)?.proximo ? `Próximo: ${esc(S.controles.at(-1).proximo)}` : 'Guardá lo que te dijo el médico', 'Abrir')}<fieldset style="padding:16px 0"><legend>¿Cómo dormiste?</legend>${radios('sueno', [['bien', 'Bien'], ['masomenos', 'Más o menos'], ['poco', 'Poco']], S.sueno[iso()])}</fieldset></section>
   <section><p class="chico">El cansancio es parte del camino. Si algo no se siente bien, contáselo ahora a tu guía o al médico, así lo miran juntos.</p></section>`;
 }
 function volvi() {
   const m = S.cumbres.filter(c => c.lugar !== 'casa'), casa = S.cumbres.length - m.length, lugares = new Set(m.map(c => c.lugar)).size;
   return `<div class="panel">${tope(`Hola, ${esc(S.nombre)}`)}<h1>Volviste con ${plural(S.cumbres.length, 'cumbre', 'cumbres')}</h1><p class="cumbre">${casa ? `${num(casa)} de casa y ${num(m.length)} de la montaña` : 'Todas de la montaña'}, en ${plural(lugares, 'lugar', 'lugares')}. Nada quedó arriba: todo bajó con vos.</p><div class="botones"><button class="boton claro" data-a="compartir-todo">Compartir mi cordillera</button><a class="boton texto" href="#/camino">Recorrer mis días</a></div></div>
+  ${S.hoy ? '<section><h2>Así se vive</h2><p style="margin:6px 0 16px">Esta fue de prueba. La tuya empieza el día que te empezás a preparar.</p><div class="botones"><button class="boton" data-a="salir-prueba">Armar mi camino</button><button class="boton linea" data-a="otra-prueba">Probar otra vez</button></div></section>' : ''}
   <section>${sierra(S.cumbres)}</section><form data-f="aprendi"><div class="campo"><label for="aprendi">¿Qué sabés ahora que antes no sabías?</label><textarea id="aprendi" name="aprendi" maxlength="600">${esc(S.aprendi)}</textarea></div><button class="boton">Guardar</button></form>`;
 }
 
 /* ---------- Mostrar ---------- */
-const ICONOS = { hoy: 'M3 20 12 5l9 15ZM9.5 9.5l2.5 2 2.5-2', camino: 'M2 19 7 9l4 6 4-8 7 12Z', aprender: 'M12 7c-2-2-5-2-8-2v13c3 0 6 0 8 2 2-2 5-2 8-2V5c-3 0-6 0-8 2ZM12 7v13', equipo: 'M7 9a5 5 0 0 1 10 0v11H7ZM9.500 4.500V3h5v1.500M9 13h6v4H9ZM7 13H4v5h3M17 13h3v5h-3' };
-const TITULOS = { hoy: 'Hoy', camino: 'Camino', aprender: 'Aprender', equipo: 'Equipo' };
+const ICONOS = { hoy: 'M3 20 12 5l9 15ZM9.5 9.5l2.5 2 2.5-2', mapa: 'M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2ZM9 4v14M15 6v14', camino: 'M2 19 7 9l4 6 4-8 7 12Z', aprender: 'M12 7c-2-2-5-2-8-2v13c3 0 6 0 8 2 2-2 5-2 8-2V5c-3 0-6 0-8 2ZM12 7v13', equipo: 'M7 9a5 5 0 0 1 10 0v11H7ZM9.500 4.500V3h5v1.500M9 13h6v4H9ZM7 13H4v5h3M17 13h3v5h-3' };
+const TITULOS = { hoy: 'Hoy', mapa: 'Mapa', camino: 'Camino', aprender: 'Aprender', equipo: 'Equipo' };
 const PADRE = { clase: 'aprender', cumbre: 'hoy', entrenos: 'hoy', entreno: 'hoy', altura: 'hoy', controles: 'hoy', control: 'hoy', ajustes: 'hoy' };
+const SUELTAS = ['inicio', 'solo', 'sumarme', 'invitacion', 'invitar', 'probar'];
 let fotoNueva = null, anterior = '';
 function mostrar() {
   const inv = location.hash.match(/invitacion=([\w-]+)/)?.[1];
   let [ruta, arg] = inv ? ['invitacion', inv] : location.hash.replace(/^#\/?/, '').split('/');
+  if (inv && enPrueba()) salirPrueba();
+  if (S.hoy && [...SUELTAS, 'ajustes'].includes(ruta)) ruta = 'hoy';
   if (!Object.hasOwn(V, ruta)) ruta = S.prog ? 'hoy' : 'inicio';
-  if (!S.prog && !['inicio', 'solo', 'sumarme', 'invitacion', 'invitar'].includes(ruta)) ruta = 'inicio';
+  if (!S.prog && !SUELTAS.includes(ruta)) ruta = 'inicio';
   if (S.prog && ruta === 'inicio') ruta = 'hoy';
   if (ruta === 'cumbre' && S.fase !== 'casa' && (S.fase === 'volvi' || S.cerrado)) ruta = 'hoy';
   fotoNueva = null;
   const color = S.prog ? LUGARES[lugarActual()].color : LUGARES.horcones.color;
   document.documentElement.style.setProperty('--roca', color); document.documentElement.dataset.modo = S.modo;
   $('meta[name=theme-color]').content = S.modo === 'carpa' ? '#1b120e' : color;
-  $('#vista').innerHTML = V[ruta](arg);
-  const conBarra = S.prog && !['inicio', 'solo', 'sumarme', 'invitacion', 'invitar'].includes(ruta), act = PADRE[ruta] || ruta;
+  const mapa = ruta === 'mapa'; $('#vista').hidden = mapa;
+  $('#vista').innerHTML = (['inicio', 'cumbre'].includes(ruta) ? '' : cinta()) + V[ruta](arg);
+  if (mapa) abrirMapa(S, /^\d+$/.test(arg) ? Number(arg) : undefined); else cerrarMapa();
+  const conBarra = S.prog && !SUELTAS.includes(ruta), act = PADRE[ruta] || ruta;
   $('#vista').classList.toggle('sola', !conBarra); $('#barra').hidden = !conBarra;
   $('#barra').innerHTML = Object.keys(TITULOS).map(k => `<a href="#/${k}" ${k === act ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONOS[k]}"/></svg>${TITULOS[k]}</a>`).join('');
   document.querySelectorAll('.sierra').forEach(x => x.scrollLeft = Math.max(0, S.cumbres.length * 46 - x.clientWidth + 90));
   document.querySelectorAll('[data-foto]').forEach(async i => { try { const f = await fotoLeer(i.dataset.foto); if (f) { i.src = f; i.hidden = false; } else i.hidden = true; } catch { i.hidden = true; } });
-  const clave = ruta + (arg || ''); if (clave !== anterior) { scrollTo(0, 0); if (anterior) $('#vista').focus({ preventScroll: true }); anterior = clave; }
+  const pantalla = ruta + (arg || ''); if (pantalla !== anterior) { scrollTo(0, 0); if (anterior) $('#vista').focus({ preventScroll: true }); anterior = pantalla; }
 }
 const ir = r => { const h = '#/' + r; if (location.hash === h) mostrar(); else location.hash = h; };
 addEventListener('hashchange', mostrar);
@@ -233,12 +251,18 @@ async function compartirTexto(text) {
 
 /* ---------- Acciones ---------- */
 function ponerPrograma(p) { S.prog = p; S.plan = copia(RUTAS[p.ruta].dias); S.pos = 0; S.cerrado = false; S.fase = 'casa'; }
+function borrarFotos(l) { for (const c of l) if (c.foto) fotoBorrar(c.id).catch(() => {}); }
+function salirPrueba() { if (!enPrueba()) return; borrarFotos(S.cumbres); localStorage.removeItem(PRUEBA); localStorage.removeItem(ACTIVA); S = cargar(); }
 const A = {
+  'mapa-otra'() { mostrar(); },
+  'salir-prueba'() { salirPrueba(); ir('hoy'); },
+  'otra-prueba'() { const r = S.prog.ruta; salirPrueba(); F.probar({ ruta: r === 'normal' ? 'r360' : 'normal' }); },
+  'anotar-medico'() { S.controles.push({ id: id(), fecha: iso(), lugar: lugarActual(), dijo: historiaDe(dia().t).medico, sat: null, pulso: null, presion: '', proximo: '' }); guardar(); mostrar(); aviso('Anotado en tus controles.'); },
   otra() { otra++; mostrar(); },
   agua(b) { S.agua[iso()] = Math.max(0, (S.agua[iso()] || 0) + Number(b.dataset.n)); guardar(); const n = b.dataset.n; mostrar(); const q = $(`[data-a=agua][data-n="${n}"]`); (q.disabled ? $('[data-a=agua][data-n="1"]') : q).focus({ preventScroll: true }); },
   leida(b) { if (!S.leidas.includes(b.dataset.id)) S.leidas.push(b.dataset.id); guardar(); ir('aprender'); },
   empezar() { S.fase = 'montana'; guardar(); scrollTo(0, 0); mostrar(); aviso('La montaña empieza acá. Buen paso.'); },
-  avanzar() { S.pos++; S.cerrado = false; guardar(); scrollTo(0, 0); mostrar(); },
+  avanzar() { S.pos++; S.cerrado = false; if (S.hoy) { const f = new Date(S.hoy + 'T12:00'); f.setDate(f.getDate() + 1); S.hoy = iso(f); } guardar(); scrollTo(0, 0); mostrar(); },
   seguir() { A.avanzar(); },
   esperar() { const l = S.duerme; S.plan.splice(S.pos + 1, 0, { l, s: l, t: 'Un día más acá', c: 'Hoy no hace falta ir a ningún lado. Mirá alrededor y descansá.' }); A.avanzar(); },
   bajar() { S.plan.splice(S.pos + 1, Infinity, ...bajadaDesde(S.duerme)); A.avanzar(); },
@@ -250,12 +274,17 @@ const A = {
   'enviar-equipo'() { const t = { tengo: 'Lo tengo', falta: 'Me falta', alquilo: 'Lo alquilo', prestan: 'Me lo prestan' }; return compartirTexto(`Equipo de ${S.nombre}\n` + EQUIPO.map(g => `\n${g.n}\n` + g.items.map(i => `- ${i.n}: ${t[S.equipo[i.id]] || 'Sin marcar'}`).join('\n')).join('\n')); },
   'enviar-enlace'() { return compartirTexto($('.enlace').textContent); },
   async exportar() { const f = {}; for (const c of S.cumbres) if (c.foto) { const x = await fotoLeer(c.id).catch(() => null); if (x) f[c.id] = x; } bajar(new Blob([JSON.stringify({ app: CLAVE, datos: S, fotos: f })], { type: 'application/json' }), `cumbre-de-hoy-${iso()}.json`); aviso('Copia guardada en tus descargas.'); },
-  async 'borrar-todo'() { if (!confirm('¿Borrar todas tus cumbres, fotos y controles de este teléfono? No se puede deshacer.')) return; localStorage.removeItem(CLAVE); await fotos('readwrite', s => s.clear()).catch(() => {}); S = cargar(); ir('inicio'); },
+  async 'borrar-todo'() { if (!confirm('¿Borrar todas tus cumbres, fotos y controles de este teléfono? No se puede deshacer.')) return; localStorage.removeItem(CLAVE); await fotos('readwrite', s => s.clear()).catch(() => {}); await caches.delete('cumbre-mapa-1').catch(() => {}); S = cargar(); ir('inicio'); },
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b) A[b.dataset.a](b); });
 
 const n0 = v => Number(v) || 0;
 const F = {
+  probar(d) {
+    if (!Object.hasOwn(RUTAS, d.ruta)) return;
+    const nombre = S.nombre, modo = S.modo; localStorage.setItem(ACTIVA, '1'); S = { ...copia(VACIO), nombre: nombre || 'Mi grupo', modo };
+    ponerPrograma({ ruta: d.ruta, fecha: '2027-01-10' }); S.fase = 'montana'; S.hoy = S.prog.fecha; guardar(); ir('hoy');
+  },
   solo(d) { if (!Object.hasOwn(RUTAS, d.ruta)) return; S.nombre = d.nombre.trim(); ponerPrograma({ ruta: d.ruta, fecha: d.fecha }); guardar(); ir('hoy'); },
   pegar(d, f) { const c = d.codigo.match(/invitacion=([\w-]+)/)?.[1] || d.codigo.trim(); if (!leerInvitacion(c)) { f.querySelector('.error').textContent = 'No reconocemos ese enlace. Fijate que esté completo.'; return; } location.hash = '#invitacion=' + c; },
   aceptar(d, f) { const p = leerInvitacion(f.dataset.cod); if (!p) return; S.nombre = d.nombre.trim(); ponerPrograma(p); guardar(); ir('hoy'); },
@@ -265,7 +294,7 @@ const F = {
     c.texto = d.texto.trim();
     if (fotoNueva) try { await fotoGuardar(c.id, fotoNueva); c.foto = true; } catch { aviso('Guardamos tu texto, pero la foto no entró en el teléfono.'); }
     // Si el día fue distinto del plan, ese tramo queda disponible para otro momento.
-    if (m) { const x = dia(); S.cerrado = true; S.duerme = d.lugar === x.l ? x.s : d.lugar; if (d.lugar !== x.l) S.plan.splice(S.pos + 1, 0, { ...x }); }
+    if (m) { const x = dia(); S.cerrado = true; S.duerme = d.lugar === x.l ? x.s : d.lugar; if (d.lugar !== x.l) { S.plan.splice(S.pos + 1, 0, { ...x }); x.r = d.lugar; } }
     if (guardar()) { navigator.storage?.persist?.(); ir('hoy'); }
   },
   entreno(d) { S.entrenos.push({ id: id(), tipo: d.tipo, fecha: d.fecha, minutos: n0(d.minutos), desnivel: n0(d.desnivel), peso: n0(d.peso), esfuerzo: d.esfuerzo }); guardar(); ir('entrenos'); aviso('Sumado. Todo cuenta.'); },
@@ -293,18 +322,18 @@ document.addEventListener('change', async e => {
   } else if (t.id === 'importar' && t.files[0]) {
     try {
       const o = JSON.parse(await t.files[0].text()), n = { ...copia(VACIO), ...o.datos };
-      if (o.app !== CLAVE || !Object.hasOwn(RUTAS, n.prog?.ruta) || !esFecha(n.prog.fecha) || !['cumbres', 'entrenos', 'controles', 'alturas', 'plan', 'leidas'].every(k => Array.isArray(n[k])) || ![...n.cumbres.map(c => c.lugar), ...n.controles.map(c => c.lugar), ...n.plan.flatMap(p => [p.l, p.s]), ...(n.duerme ? [n.duerme] : [])].every(l => Object.hasOwn(LUGARES, l)) || ![...n.cumbres, ...n.controles, ...n.entrenos, ...n.alturas].every(x => /^\w+$/.test(x.id) ) || ![...n.cumbres, ...n.controles, ...n.entrenos].every(x => esFecha(x.fecha))) throw 0;
+      if (o.app !== CLAVE || !Object.hasOwn(RUTAS, n.prog?.ruta) || !esFecha(n.prog.fecha) || !['cumbres', 'entrenos', 'controles', 'alturas', 'plan', 'leidas'].every(k => Array.isArray(n[k])) || ![...n.cumbres.map(c => c.lugar), ...n.controles.map(c => c.lugar), ...n.plan.flatMap(p => [p.l, p.s, ...(p.r ? [p.r] : [])]), ...(n.duerme ? [n.duerme] : [])].every(l => Object.hasOwn(LUGARES, l)) || ![...n.cumbres, ...n.controles, ...n.entrenos, ...n.alturas].every(x => /^\w+$/.test(x.id) ) || ![...n.cumbres, ...n.controles, ...n.entrenos].every(x => esFecha(x.fecha))) throw 0;
       if (!confirm('¿Reemplazar lo que hay en este teléfono por la copia?')) { t.value = ''; return; }
       for (const e of n.entrenos) for (const k of ['minutos', 'desnivel', 'peso']) e[k] = n0(e[k]);
       for (const c of n.controles) for (const k of ['sat', 'pulso']) c[k] = n0(c[k]) || null;
-      n.modo = n.modo === 'carpa' ? 'carpa' : 'dia'; if (!['casa', 'montana', 'volvi'].includes(n.fase) || !n.plan[n.pos]) { n.fase = 'casa'; n.pos = 0; }
+      n.hoy = ''; n.modo = n.modo === 'carpa' ? 'carpa' : 'dia'; if (!['casa', 'montana', 'volvi'].includes(n.fase) || !n.plan[n.pos]) { n.fase = 'casa'; n.pos = 0; }
       for (const [k, v] of Object.entries(o.fotos || {})) if (/^data:image\/jpeg;base64,/.test(v)) await fotoGuardar(k, v);
       S = n; guardar(); ir('hoy'); aviso('Recuperamos tus datos.');
     } catch { aviso('Ese archivo no es una copia de la app.'); t.value = ''; }
   }
 });
 // La pantalla se actualiza si la app quedó abierta de un día para el otro.
-let ultimo = iso(); document.addEventListener('visibilitychange', () => { if (!document.hidden && iso() !== ultimo) { ultimo = iso(); if (!$('form')) mostrar(); } });
+let ultimo = iso(new Date()); document.addEventListener('visibilitychange', () => { if (!document.hidden && iso(new Date()) !== ultimo) { ultimo = iso(new Date()); if (!$('form')) mostrar(); } });
 
 mostrar();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
